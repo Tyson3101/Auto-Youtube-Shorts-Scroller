@@ -121,10 +121,13 @@ async function checkForNewShort() {
     currentVideoElement = currentShort.querySelector("video");
 
     // Looping check if the current short has a video element
-    currentVideoElement = await waitForVideoElement(
-      currentShort,
-      currentShortId
-    );
+    const thisShortId = currentShortId;
+    // True if the user (e.g. mouse wheel) moved to another short while we were waiting
+    const isStale = () => !applicationIsOn || currentShortId !== thisShortId;
+
+    const foundVideo = await waitForVideoElement(currentShort, thisShortId);
+    if (isStale()) return;
+    currentVideoElement = foundVideo;
 
     if (!currentVideoElement) {
       // If the video element is not found, scroll to the next short
@@ -154,6 +157,7 @@ async function checkForNewShort() {
 
     // Check if the current short has metadata, with check to see if metadata shows it's an ad.
     const metaDataInformation = await waitForAllMetadata(currentShort);
+    if (isStale()) return;
     if (metaDataInformation.isAd) {
       console.log(
         "[Auto Youtube Shorts Scroller] Ad detected, scrolling to next short..."
@@ -162,6 +166,7 @@ async function checkForNewShort() {
     }
 
     const isValidShort = await checkShortValidity(currentShort);
+    if (isStale()) return;
     if (metaDataInformation.metaDataLoaded && !isValidShort) {
       console.log(
         "[Auto Youtube Shorts Scroller] Short doesn't meet the filter settings, scrolling to next short..."
@@ -517,21 +522,20 @@ function checkIfShortIsSponsered(currentShort: HTMLDivElement) {}
 
 async function waitForVideoElement(
   currentShort: HTMLElement,
-  currentShortId: number
+  shortId: number
 ): Promise<HTMLVideoElement | null> {
   let tries = 0;
   let video: HTMLVideoElement | null = currentShort.querySelector("video");
 
   while (!video && currentShort.querySelector("ytd-reel-video-renderer")) {
+    // Stop waiting if the user already moved to another short
+    if (currentShortId !== shortId) return null;
     if (tries > MAX_RETRIES) {
       console.log(
         "[Auto Youtube Shorts Scroller] Video element not found, scrolling to next short..."
       );
 
-      const prevShortId = currentShortId;
-      currentShortId = null;
-
-      await scrollToNextShort(prevShortId);
+      await scrollToNextShort(shortId);
       return null;
     }
 
