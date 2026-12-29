@@ -110,7 +110,7 @@ async function checkForNewShort() {
         scrollPending = false;
         amountOfPlays = 0;
         // Let YouTube update the reused player before checking for an ad
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, 1000));
         if (id !== currentShortId || !applicationIsOn)
             return;
         if (currentShort.querySelector(SPONSERED_REEL_SELECTOR)) {
