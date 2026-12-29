@@ -138,8 +138,6 @@ async function checkForNewShort() {
             return scrollToNextShort(currentShortId, false);
         }
         const isValidShort = await checkShortValidity(currentShort);
-        if (isStale())
-            return;
         if (metaDataInformation.metaDataLoaded && !isValidShort) {
             console.log("[Auto Youtube Shorts Scroller] Short doesn't meet the filter settings, scrolling to next short...");
             return scrollToNextShort(currentShortId, true);
@@ -439,11 +437,8 @@ async function waitForVideoElement(currentShort) {
     let tries = 0;
     let video = currentShort.querySelector("video");
     while (!video && currentShort.querySelector("ytd-reel-video-renderer")) {
-        // Stop waiting if the user already moved to another short
-        if (currentShortId !== shortId)
-            return null;
         if (tries > MAX_RETRIES) {
-            console.log("[Auto Youtube Shorts Scroller] Video element not found, scrolling to next short...");
+            console.log("[Auto Youtube Shorts Scroller] Video element not found");
             return null;
         }
         await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
