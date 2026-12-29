@@ -14,16 +14,18 @@ const COMMENTS_SELECTORS = [
 ];
 const LIKES_COUNT_SELECTOR = "#factoids > factoid-renderer:nth-child(1) > div > span.ytwFactoidRendererValue > span";
 const VIEW_COUNT_SELECTOR = "#factoids > view-count-factoid-renderer > factoid-renderer > div > span.ytwFactoidRendererValue > span";
-const COMMENTS_COUNT_SELECTORS = [
-    "#comments-button > ytd-button-renderer > yt-button-shape > label > div > span",
-    "#button-bar > reel-action-bar-view-model > button-view-model:nth-of-type(1) > label > div > span",
-    "reel-action-bar-view-model > button-view-model:nth-child(3) > label > div > span",
+const COMMENTS_COUNT_SELECTOR = 'reel-action-bar-view-model button[aria-label*="comment" i] + div > span';
+const TITLE_TAGS_SELECTORS = [
+    "#items > yt-video-title-header-view-model > h2 > span > span > a",
 ];
-const DESCRIPTION_TAGS_SELECTOR = "#title > yt-formatted-string > a";
+const DESCRIPTION_TAGS_SELECTORS = [
+    "#formatted-snippet-text > a",
+    "#title > yt-formatted-string > a",
+];
 const AUTHOUR_NAME_SELECTOR = "yt-reel-metapanel-view-model yt-reel-channel-bar-view-model > span > a";
 const AUTHOR_SUBSCRIBE_BUTTON_SELECTOR = "yt-subscribe-button-view-model > yt-animated-action > div > div > button > div";
 const AUTHOR_SUBSCRIBE_JOIN_BUTTON_SELECTOR = "yt-reel-channel-bar-view-model button-view-model > button > div";
-const SPONSERED_REEL_SELECTOR = "ad-badge-view-model";
+const SPONSERED_REEL_SELECTOR = "ytd-reel-video-renderer[is-ads-overlay], ad-badge-view-model";
 const NEXT_BUTTON_SELECTOR = "#navigation-button-down > ytd-button-renderer > yt-button-shape > button";
 const PREVIOUS_BUTTON_SELECTOR = "#navigation-button-up > ytd-button-renderer > yt-button-shape > button";
 // ------------------------------
@@ -57,6 +59,7 @@ let previousMetaData = { creatorName: null, viewCount: "" };
 let currentVideoElement = null;
 let applicationIsOn = false;
 let scrollTimeout;
+let scrollPending = false;
 const MAX_RETRIES = 15;
 const RETRY_DELAY_MS = 500;
 // ------------------------------
@@ -74,6 +77,8 @@ function startAutoScrolling() {
 function stopAutoScrolling() {
     applicationIsOn = false;
     amountOfPlays = 0;
+    clearTimeout(scrollTimeout);
+    scrollPending = false;
     if (currentVideoElement) {
         // Adds back the loop attribute to the video element
         currentVideoElement.setAttribute("loop", "true");
@@ -99,17 +104,25 @@ async function checkForNewShort() {
             previousShort._hasEndEvent = false;
         }
         // Set the new current short id and video element
-        currentShortId = parseInt(currentShort.id);
-        currentVideoElement = currentShort.querySelector("video");
-        // Looping check if the current short has a video element
-        currentVideoElement = await waitForVideoElement(currentShort, currentShortId);
-        if (!currentVideoElement) {
-            // If the video element is not found, scroll to the next short
-            let prevShortId = currentShortId;
-            currentShortId = null;
-            console.log("[Auto Youtube Shorts Scroller] Video element not found, scrolling to next short...");
-            return scrollToNextShort(prevShortId);
+        const id = parseInt(currentShort.id);
+        currentShortId = id;
+        currentVideoElement = null;
+        scrollPending = false;
+        amountOfPlays = 0;
+        // Let YouTube update the reused player before checking for an ad
+        await new Promise((r) => setTimeout(r, 500));
+        if (id !== currentShortId || !applicationIsOn)
+            return;
+        if (currentShort.querySelector(SPONSERED_REEL_SELECTOR)) {
+            console.log("[Auto Youtube Shorts Scroller] Ad detected, skipping...", id);
+            return scrollToNextShort(id, false);
         }
+        const video = await waitForVideoElement(currentShort);
+        if (id !== currentShortId || !applicationIsOn)
+            return;
+        currentVideoElement = video;
+        if (!currentVideoElement)
+            return scrollToNextShort(id, false);
         // Log the current short id
         console.log("[Auto Youtube Shorts Scroller] Current ID of Short: ", currentShortId);
         // Add event listener to the current video element
@@ -118,6 +131,8 @@ async function checkForNewShort() {
         currentVideoElement._hasEndEvent = true;
         // Check if the current short has metadata, with check to see if metadata shows it's an ad.
         const metaDataInformation = await waitForAllMetadata(currentShort);
+        if (id !== currentShortId || !applicationIsOn)
+            return;
         if (metaDataInformation.isAd) {
             console.log("[Auto Youtube Shorts Scroller] Ad detected, scrolling to next short...");
             return scrollToNextShort(currentShortId, false);
@@ -145,6 +160,10 @@ function shortEnded(e) {
     if (!applicationIsOn)
         return stopAutoScrolling();
     console.log("[Auto Youtube Shorts Scroller] Short ended, scrolling to next short...");
+    if (scrollPending) {
+        currentVideoElement.play();
+        return;
+    }
     amountOfPlays++;
     // Checks amount of plays to skip the short
     if (amountOfPlays >= amountOfPlaysToSkip) {
@@ -154,7 +173,7 @@ function shortEnded(e) {
     }
     else {
         // Otherwise, play the video again
-        currentVideoElement.play();
+        currentVideoElement?.play();
     }
 }
 async function scrollToNextShort(prevShortId = null, useDelayAndCheckComments = true) {
@@ -163,7 +182,7 @@ async function scrollToNextShort(prevShortId = null, useDelayAndCheckComments = 
     const comments = document.querySelector(COMMENTS_SELECTORS[0]);
     const commentSecondarySelector = document.querySelector(COMMENTS_SELECTORS[1]);
     const isCommentsOpen = () => {
-        const visibilityAttr1OfComments = comments?.attributes["VISIBILITY"]?.value;
+        const visibilityAttr1OfComments = comments?.getAttribute("visibility");
         const hasPanelContentVisible = comments
             ?.querySelector("[panel-target-id='engagement-panel-comments-section']")
             ?.hasAttribute("panel-content-visible") === true;
@@ -192,15 +211,19 @@ async function scrollToNextShort(prevShortId = null, useDelayAndCheckComments = 
     }
     if (scrollTimeout)
         clearTimeout(scrollTimeout);
+    scrollPending = true;
     if (additionalScrollDelay > 0 && useDelayAndCheckComments)
         // If the additional scroll delay is set, wait for it, and allow loop while delaying
-        currentVideoElement.play();
+        currentVideoElement?.play();
     scrollTimeout = setTimeout(async () => {
+        scrollPending = false;
         if (prevShortId != null && currentShortId != prevShortId)
             return; // If the short changed, don't scroll
         const nextShortContainer = await waitForNextShort();
         if (nextShortContainer == null && isShortsPage())
             return window.location.reload(); // If no next short is found, reload the page (Last resort)
+        if (!nextShortContainer)
+            return;
         // If next short container is found, remove the current video element end event listener
         if (currentVideoElement) {
             currentVideoElement.removeEventListener("ended", shortEnded);
@@ -234,9 +257,7 @@ function findShortContainer(id = null) {
     if (id != null) {
         if (shorts.length === 0)
             return document.getElementById(id); // Short container should always contain id of the short order.
-        const short = shorts.find((short) => short.id == id.toString());
-        if (short)
-            return short;
+        return shorts.find((s) => s.id === String(id)) ?? null;
     }
     // If no shorts are found, return the first short with the id of 0
     if (shorts.length === 0)
@@ -275,10 +296,13 @@ async function checkShortValidity(currentShort) {
     const videoLength = currentVideoElement?.duration;
     const viewCount = document.querySelector(VIEW_COUNT_SELECTOR);
     const likeCount = document.querySelector(LIKES_COUNT_SELECTOR);
-    const commentCount = (currentShort &&
-        currentShort.querySelector(COMMENTS_COUNT_SELECTORS.join(","))) ||
-        document.querySelector(COMMENTS_COUNT_SELECTORS.join(","));
-    const tags = document.querySelectorAll(DESCRIPTION_TAGS_SELECTOR);
+    const commentCount = currentShort.querySelector(COMMENTS_COUNT_SELECTOR) ??
+        document.querySelector(COMMENTS_COUNT_SELECTOR);
+    const TITLE_TAGS = TITLE_TAGS_SELECTORS.map((selector) => document.querySelectorAll(selector)).find((nodeList) => nodeList.length > 0) ??
+        document.querySelectorAll(":not(*)");
+    const DESCRIPTION_TAGS = DESCRIPTION_TAGS_SELECTORS.map((selector) => document.querySelectorAll(selector)).find((nodeList) => nodeList.length > 0) ??
+        document.querySelectorAll(":not(*)");
+    const tags = new Set([...TITLE_TAGS, ...DESCRIPTION_TAGS]);
     const creatorName = currentShort &&
         currentShort.querySelector(AUTHOUR_NAME_SELECTOR);
     const subscribeButton = currentShort &&
@@ -311,8 +335,8 @@ async function checkShortValidity(currentShort) {
             },
         ],
     });
-    if (!creatorName || !commentCount)
-        return true; // If creator name or comment count is not found, return true to avoid false blocking
+    if (!creatorName)
+        return true; // If creator name is not found, return true to avoid false blocking
     // Ignores all checks if whitelisted creator
     if (whitelistedCreators.length > 0) {
         const creator = creatorName.innerText.trim().toLowerCase();
@@ -333,7 +357,7 @@ async function checkShortValidity(currentShort) {
         return false;
     if (likeCount && !checkValidLikeCount(likeCount))
         return false;
-    if (!checkValidCommentCount(commentCount))
+    if (commentCount && !checkValidCommentCount(commentCount))
         return false;
     if (!checkValidTags(tags))
         return false;
@@ -354,10 +378,10 @@ async function checkShortValidity(currentShort) {
         const filterMinViewsParsed = parseTextToNumber(filterMinViews);
         const filterMaxViewsParsed = parseTextToNumber(filterMaxViews);
         if (filterMinViews !== "none" &&
-            parseInt(viewCountText) < filterMinViewsParsed)
+            parseTextToNumber(viewCountText) < filterMinViewsParsed)
             return false;
         if (filterMaxViews !== "none" &&
-            parseInt(viewCountText) > filterMaxViewsParsed)
+            parseTextToNumber(viewCountText) > filterMaxViewsParsed)
             return false;
         return true;
     }
@@ -382,10 +406,12 @@ async function checkShortValidity(currentShort) {
         return true;
     }
     function checkValidTags(tags) {
-        if (tags.length === 0 && scrollOnNoTags)
+        if (tags.size === 0 && scrollOnNoTags)
             return false;
-        for (let i = 0; i < tags.length; i++) {
-            const tag = tags[i].innerText.toLowerCase();
+        for (const el of tags) {
+            const tag = el.innerText?.toLowerCase();
+            if (!tag)
+                continue;
             if (blockedTags.map((bTag) => bTag.toLowerCase()).includes(tag) ||
                 blockedTags
                     .map((bTag) => bTag.toLowerCase())
@@ -407,15 +433,12 @@ async function checkShortValidity(currentShort) {
     return true;
 }
 function checkIfShortIsSponsered(currentShort) { }
-async function waitForVideoElement(currentShort, currentShortId) {
+async function waitForVideoElement(currentShort) {
     let tries = 0;
     let video = currentShort.querySelector("video");
     while (!video && currentShort.querySelector("ytd-reel-video-renderer")) {
         if (tries > MAX_RETRIES) {
             console.log("[Auto Youtube Shorts Scroller] Video element not found, scrolling to next short...");
-            const prevShortId = currentShortId;
-            currentShortId = null;
-            await scrollToNextShort(prevShortId);
             return null;
         }
         await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
@@ -442,7 +465,12 @@ async function waitForAllMetadata(currentShort) {
         const isDifferentFromPrevious = !previousMetaData ||
             data.creatorName !== previousMetaData.creatorName ||
             data.viewCount !== previousMetaData.viewCount;
-        if (hasAllElements && hasValidText && isDifferentFromPrevious) {
+        if (hasAllElements &&
+            hasValidText &&
+            (currentShort.querySelector(COMMENTS_COUNT_SELECTOR) ||
+                document.querySelector(COMMENTS_COUNT_SELECTOR) ||
+                tries >= 4) &&
+            (isDifferentFromPrevious || tries >= 4)) {
             previousMetaData = {
                 creatorName: data.creatorName,
                 viewCount: data.viewCount,
@@ -637,7 +665,8 @@ async function waitForAllMetadata(currentShort) {
             if (newAdditionalScrollDelay !== undefined) {
                 additionalScrollDelay = newAdditionalScrollDelay;
             }
-            if (!(await checkShortValidity(findShortContainer(currentShortId)))) {
+            const short = findShortContainer(currentShortId);
+            if (short && !(await checkShortValidity(short))) {
                 scrollToNextShort(currentShortId);
             }
         });
@@ -645,71 +674,34 @@ async function waitForAllMetadata(currentShort) {
 })();
 function shortCutListener() {
     let pressedKeys = [];
-    // Web Dev Simplifed Debounce
-    function debounce(cb, delay) {
-        let timeout;
-        return (...args) => {
-            clearTimeout(timeout);
-            timeout = setTimeout(() => {
-                cb(...args);
-            }, delay);
-        };
-    }
-    const checkKeys = (keysToCheck, waitDebounce = true, delay = 700) => {
-        return new Promise((resolve) => {
-            function debounceCB() {
-                if (pressedKeys.length == keysToCheck.length) {
-                    let match = true;
-                    for (let i = 0; i < pressedKeys.length; i++) {
-                        if (pressedKeys[i] != keysToCheck[i]) {
-                            match = false;
-                            break;
-                        }
-                    }
-                    resolve(match);
-                }
-                else
-                    resolve(false);
-            }
-            if (waitDebounce)
-                debounce(debounceCB, delay)();
-            else
-                debounceCB();
-        });
-    };
-    document.addEventListener("keydown", async (e) => {
-        if (!e.key)
+    let timer;
+    const matches = (keys) => pressedKeys.length === keys.length &&
+        keys.every((k, i) => pressedKeys[i] === k);
+    document.addEventListener("keydown", (e) => {
+        const t = e.target;
+        if (!e.key || t.isContentEditable || t.matches("input, textarea"))
             return;
         pressedKeys.push(e.key.toLowerCase());
-        // Shortcut for toggle application on/off
-        if (await checkKeys(shortCutToggleKeys)) {
-            if (applicationIsOn) {
-                stopAutoScrolling();
-                chrome.storage.local.set({
-                    applicationIsOn: false,
-                });
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+            if (matches(shortCutToggleKeys)) {
+                const turnOn = !applicationIsOn;
+                turnOn ? startAutoScrolling() : stopAutoScrolling();
+                chrome.storage.local.set({ applicationIsOn: turnOn });
             }
-            else {
-                startAutoScrolling();
-                chrome.storage.local.set({
-                    applicationIsOn: true,
-                });
+            else if (matches(shortCutInteractKeys)) {
+                const short = findShortContainer();
+                const like = short?.querySelector(LIKE_BUTTON_SELECTOR);
+                let dislike = short?.querySelector(DISLIKE_BUTTON_SELECTOR);
+                if (dislike === null) {
+                    dislike = short?.querySelector('reel-action-bar-view-model > [data-ryd-role="dislike"] button');
+                }
+                const rated = like?.getAttribute("aria-pressed") === "true" ||
+                    dislike?.getAttribute("aria-pressed") === "true";
+                (rated ? dislike : like)?.click();
             }
-        }
-        else if (await checkKeys(shortCutInteractKeys, false)) {
-            // Shortcut for like/dislike
-            const currentShort = findShortContainer();
-            const likeBtn = currentShort.querySelector(LIKE_BUTTON_SELECTOR);
-            const dislikeBtn = currentShort.querySelector(DISLIKE_BUTTON_SELECTOR);
-            if (likeBtn?.getAttribute("aria-pressed") === "true" ||
-                dislikeBtn?.getAttribute("aria-pressed") === "true") {
-                dislikeBtn.click();
-            }
-            else {
-                likeBtn.click();
-            }
-        }
-        pressedKeys = [];
+            pressedKeys = [];
+        }, 700);
     });
 }
 function isShortsPage() {
