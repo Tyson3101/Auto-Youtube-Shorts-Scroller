@@ -229,13 +229,31 @@ async function scrollToNextShort(prevShortId = null, useDelayAndCheckComments = 
             currentVideoElement.removeEventListener("ended", shortEnded);
             currentVideoElement._hasEndEvent = false;
         }
-        // Scroll to the next short container
+        // Scrolling Logic
+        // Sees if the next short container has moved enough after scrolling, if not, force scroll the container
+        const startTop = nextShortContainer.getBoundingClientRect().top;
+        const hasMoved = () => Math.abs(nextShortContainer.getBoundingClientRect().top - startTop) >
+            50;
+        const wait = () => new Promise((r) => setTimeout(r, 800));
+        //  Default way of scrolling
         nextShortContainer.scrollIntoView({
             behavior: "smooth",
-            block: "nearest",
-            inline: "start",
+            block: "center",
         });
-        // Then check the new short
+        await wait();
+        // If the short still hasn't moved enough, force scroll the container
+        if (!hasMoved() && applicationIsOn && currentShortId === prevShortId) {
+            console.log("[Auto Youtube Shorts Scroller] Hasn't scrolled properly, trying container scroll...");
+            const container = document.querySelector("#shorts-container");
+            container?.scrollBy({ top: scrollDirection * container.clientHeight });
+            await wait();
+            if (!hasMoved() && applicationIsOn && currentShortId === prevShortId) {
+                console.log("[Auto Youtube Shorts Scroller] Still stuck, replaying...");
+                currentVideoElement?.addEventListener("ended", shortEnded);
+                currentVideoElement?.play();
+                showPopupAlert("Auto Youtube Shorts Scroller: Stuck on short, replaying...\nIf this happens often, please report this issue on the Github page.");
+            }
+        }
         checkForNewShort();
     }, 
     // Sets the additional scroll delay from settings
@@ -483,6 +501,44 @@ async function waitForAllMetadata(currentShort) {
     console.log("[Auto Youtube Shorts Scroller] Metadata failed to hydrate properly, some filters may not work for this short.");
     return { isAd: false, metaDataLoaded: false };
 }
+// --
+// POPUP ALERT
+// Made with AI
+function showPopupAlert(message) {
+    document.querySelector("#auto-shorts-popup")?.remove();
+    const popup = document.createElement("div");
+    popup.id = "auto-shorts-popup";
+    popup.setAttribute("role", "status");
+    popup.textContent = message;
+    Object.assign(popup.style, {
+        position: "fixed",
+        bottom: "24px",
+        right: "24px",
+        maxWidth: "320px",
+        padding: "14px 20px",
+        background: "rgba(24, 24, 24, 0.95)",
+        color: "#fff",
+        font: "500 15px/1.4 Roboto, Arial, sans-serif",
+        borderLeft: "4px solid #ff0033",
+        borderRadius: "10px",
+        boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+        zIndex: "9999",
+        pointerEvents: "none",
+        whiteSpace: "pre-line",
+    });
+    document.body.appendChild(popup);
+    const hidden = { opacity: 0, transform: "translateY(12px)" };
+    const shown = { opacity: 1, transform: "translateY(0)" };
+    popup.animate([hidden, shown], { duration: 200, easing: "ease-out" });
+    setTimeout(() => {
+        popup.animate([shown, hidden], {
+            duration: 200,
+            easing: "ease-in",
+            fill: "forwards",
+        }).onfinish = () => popup.remove();
+    }, 7500);
+}
+// --
 // ------------------------------
 // INITIATION AND SETTINGS FETCH
 // ------------------------------
