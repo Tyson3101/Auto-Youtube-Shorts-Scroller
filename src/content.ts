@@ -224,23 +224,29 @@ async function scrollToNextShort(
 ) {
   if (!applicationIsOn) return stopAutoScrolling();
 
-  const comments = document.querySelector(COMMENTS_SELECTORS[0]);
-  const commentSecondarySelector = document.querySelector(
-    COMMENTS_SELECTORS[1]
-  );
   const isCommentsOpen = () => {
-    const visibilityAttr1OfComments = comments?.getAttribute("visibility");
-    const hasPanelContentVisible =
-      comments
-        ?.querySelector("[panel-target-id='engagement-panel-comments-section']")
-        ?.hasAttribute("panel-content-visible") === true;
+    const comments = [...document.querySelectorAll(COMMENTS_SELECTORS[0])];
 
-    const isInView =
-      commentSecondarySelector &&
-      (() => {
-        const rect = commentSecondarySelector.getBoundingClientRect();
-        return rect.top < window.innerHeight && rect.bottom > 0;
-      })();
+    const commentSecondarySelector = [
+      ...document.querySelectorAll(COMMENTS_SELECTORS[1]),
+    ];
+    if (!comments?.length && !commentSecondarySelector?.length) return false;
+    const visibilityAttr1OfComments = comments.some(
+      (comment) =>
+        comment.getAttribute("visibility") ===
+        "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"
+    );
+
+    const hasPanelContentVisible = comments.some((comment) =>
+      comment.querySelector(
+        "[panel-target-id='engagement-panel-comments-section'][panel-content-visible]"
+      )
+    );
+
+    const isInView = commentSecondarySelector.some((comment) => {
+      const rect = comment.getBoundingClientRect();
+      return rect.top < window.innerHeight && rect.bottom > 0;
+    });
 
     logCommentsVisibility(
       visibilityAttr1OfComments,
@@ -248,19 +254,16 @@ async function scrollToNextShort(
       hasPanelContentVisible
     );
 
-    return (
-      visibilityAttr1OfComments === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED" ||
-      isInView === true ||
-      hasPanelContentVisible
-    );
+    return visibilityAttr1OfComments || isInView || hasPanelContentVisible;
   };
 
   // Check if comments is open, and settings are set to scroll on comments
-  if (comments && useDelayAndCheckComments) {
+  if (useDelayAndCheckComments) {
     if (isCommentsOpen() && !scrollOnCommentsCheck) {
       useDelayAndCheckComments = false; // If the comments are open, don't wait for the additional scroll delay when scrolling
       // If the comments are open, wait till they are closed (if the setting is set to scroll on comments)
       while (
+        applicationIsOn &&
         isCommentsOpen() && // Waits till the comments are closed
         !scrollOnCommentsCheck && // Stops if the setting is changed
         prevShortId == currentShortId // Stops if the short changes
@@ -945,7 +948,7 @@ function parseTextToNumber(text: string): number {
 let lastCommentsVisibilityState = "";
 
 const logCommentsVisibility = (
-  visibilityAttr1OfComments: string | undefined,
+  visibilityAttr1OfComments: boolean | undefined,
   isInView: boolean,
   hasPanelContentVisible: boolean
 ) => {
