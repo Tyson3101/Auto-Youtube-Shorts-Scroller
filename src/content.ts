@@ -66,6 +66,7 @@ let whitelistSubscriptions = false;
 let blockedTags = [];
 let scrollOnNoTags = false;
 let additionalScrollDelay = 0;
+let commentsTipShown = true;
 
 // ------------------------------
 // STATE VARIABLES
@@ -261,6 +262,8 @@ async function scrollToNextShort(
   if (useDelayAndCheckComments) {
     if (isCommentsOpen() && !scrollOnCommentsCheck) {
       useDelayAndCheckComments = false; // If the comments are open, don't wait for the additional scroll delay when scrolling
+      scrollPending = true;
+      showCommentsTip(); // Show the comments tip if the comments are open, and first time having comments open
       // If the comments are open, wait till they are closed (if the setting is set to scroll on comments)
       while (
         applicationIsOn &&
@@ -273,8 +276,14 @@ async function scrollToNextShort(
     }
   }
 
+  // Stop if turned off, or the short changed while waiting on comments
+  if (!applicationIsOn) return;
+  if (prevShortId != null && currentShortId != prevShortId) return;
+
   if (scrollTimeout) clearTimeout(scrollTimeout);
+
   scrollPending = true;
+
   if (additionalScrollDelay > 0 && useDelayAndCheckComments)
     // If the additional scroll delay is set, wait for it, and allow loop while delaying
     currentVideoElement?.play();
@@ -283,9 +292,34 @@ async function scrollToNextShort(
       scrollPending = false;
       if (prevShortId != null && currentShortId != prevShortId) return; // If the short changed, don't scroll
 
+      // If comments open during the delay, wait for it to close
+      if (
+        useDelayAndCheckComments &&
+        !scrollOnCommentsCheck &&
+        isCommentsOpen()
+      )
+        return scrollToNextShort(prevShortId);
+
+      // Nothing above the first short, so set scroll direct back to down
+      if (scrollDirection === -1 && currentShortId === 0) {
+        showPopupAlert(
+          "You're on the first Short, so there's nothing to scroll up to.\nScroll direction has been changed to Down.",
+          { duration: 10000 }
+        );
+        // sets the scroll direction to down, and saves it to storage
+        scrollDirection = 1;
+        chrome.storage.local.set({ scrollDirection: "down" });
+      }
+
       const nextShortContainer = await waitForNextShort();
-      if (nextShortContainer == null && isShortsPage())
+      // Incase the short changed while waiting for the next short to load, don't scroll
+      if (!applicationIsOn) return;
+      if (prevShortId != null && currentShortId !== prevShortId) return;
+
+      if (nextShortContainer == null && isShortsPage()) {
+        sessionStorage.setItem("autoShortsReloaded", "1");
         return window.location.reload(); // If no next short is found, reload the page (Last resort)
+      }
       if (!nextShortContainer) return;
       // If next short container is found, remove the current video element end event listener
       if (currentVideoElement) {
@@ -322,10 +356,12 @@ async function scrollToNextShort(
           console.log(
             "[Auto Youtube Shorts Scroller] Still stuck, replaying..."
           );
+          if (!currentVideoElement) currentShortId = null;
           currentVideoElement?.addEventListener("ended", shortEnded);
           currentVideoElement?.play();
           showPopupAlert(
-            "Auto Youtube Shorts Scroller: Stuck on short, replaying...\nIf this happens often, please report this issue on the Github page."
+            " Stuck on short, replaying...\nIf this happens often, please report this issue on the Github page.",
+            { duration: 10000 }
           );
         }
       }
@@ -645,46 +681,115 @@ async function waitForAllMetadata(
 // --
 // POPUP ALERT
 
+function showCommentsTip() {
+  if (commentsTipShown) return;
+  commentsTipShown = true;
+  chrome.storage.local.set({ commentsTipShown: true });
+  showPopupAlert(
+    "Waiting while comments are open.\nClose them to scroll, or turn on Scroll on Comments in settings.\n(This message only shows once)",
+    { duration: 15000, closable: true }
+  );
+}
+
 // Made with AI
-function showPopupAlert(message: string) {
+function showPopupAlert(
+  message: string,
+  { duration = 10000, closable = true } = {}
+) {
   document.querySelector("#auto-shorts-popup")?.remove();
 
   const popup = document.createElement("div");
   popup.id = "auto-shorts-popup";
   popup.setAttribute("role", "status");
-  popup.textContent = message;
 
   Object.assign(popup.style, {
     position: "fixed",
-    bottom: "24px",
-    right: "24px",
-    maxWidth: "320px",
-    padding: "14px 20px",
+    bottom: "clamp(12px, 3vw, 24px)",
+    right: "clamp(12px, 3vw, 24px)",
+    boxSizing: "border-box",
+    width: "min(340px, calc(100vw - 24px))",
+    maxHeight: "calc(100vh - 24px)",
+    overflowY: "auto",
+    display: "flex",
+    alignItems: "flex-start",
+    gap: "10px",
+    padding: "12px 14px",
     background: "rgba(24, 24, 24, 0.95)",
     color: "#fff",
-    font: "500 15px/1.4 Roboto, Arial, sans-serif",
+    font: "500 14px/1.45 Roboto, Arial, sans-serif",
     borderLeft: "4px solid #ff0033",
     borderRadius: "10px",
     boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
     zIndex: "9999",
-    pointerEvents: "none",
-    whiteSpace: "pre-line",
+    pointerEvents: closable ? "auto" : "none",
   });
 
-  document.body.appendChild(popup);
+  const text = document.createElement("div");
+  text.textContent = message;
+  Object.assign(text.style, { flex: "1", whiteSpace: "pre-line" });
+
+  const title = document.createElement("div");
+  title.textContent = "Auto Youtube Shorts Scroller";
+  Object.assign(title.style, {
+    marginBottom: "4px",
+    color: "#aaa",
+    fontSize: "11px",
+  });
+  text.prepend(title);
+  popup.appendChild(text);
 
   const hidden = { opacity: 0, transform: "translateY(12px)" };
   const shown = { opacity: 1, transform: "translateY(0)" };
 
-  popup.animate([hidden, shown], { duration: 200, easing: "ease-out" });
-
-  setTimeout(() => {
+  let timer: any;
+  let countdownTimer: any;
+  const close = () => {
+    clearTimeout(timer);
+    clearInterval(countdownTimer);
     popup.animate([shown, hidden], {
       duration: 200,
       easing: "ease-in",
       fill: "forwards",
     }).onfinish = () => popup.remove();
-  }, 7500);
+  };
+
+  if (closable) {
+    let secondsLeft = Math.ceil(duration / 1000);
+
+    const countdown = document.createElement("div");
+    countdown.setAttribute("aria-hidden", "true"); // don't read out every second
+    countdown.textContent = `Closing in ${secondsLeft}s`;
+    Object.assign(countdown.style, {
+      marginTop: "6px",
+      color: "#aaa",
+      fontSize: "12px",
+    });
+    text.appendChild(countdown);
+
+    countdownTimer = setInterval(() => {
+      secondsLeft = Math.max(secondsLeft - 1, 0);
+      countdown.textContent = `Closing in ${secondsLeft}s`;
+    }, 1000);
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "×";
+    button.setAttribute("aria-label", "Close");
+    Object.assign(button.style, {
+      background: "none",
+      border: "none",
+      color: "#aaa",
+      font: "400 22px/1 Arial, sans-serif",
+      padding: "0 2px",
+      cursor: "pointer",
+    });
+    button.addEventListener("click", close);
+    popup.appendChild(button);
+  }
+
+  document.body.appendChild(popup);
+  popup.animate([hidden, shown], { duration: 200, easing: "ease-out" });
+  timer = setTimeout(close, duration);
 }
 
 // --
@@ -702,6 +807,14 @@ function showPopupAlert(message: string) {
   checkApplicationState();
 
   setInterval(checkForNewShort, RETRY_DELAY_MS);
+
+  // If the page was reloaded due to the next short not loading, show a popup alert
+  if (sessionStorage.getItem("autoShortsReloaded")) {
+    sessionStorage.removeItem("autoShortsReloaded");
+    showPopupAlert(
+      "Reloaded the page because the next Short didn't load.\nIf this happens often, please report it on GitHub."
+    );
+  }
 
   function checkApplicationState() {
     chrome.storage.local.get(["applicationIsOn"], (result) => {
@@ -745,6 +858,7 @@ function showPopupAlert(message: string) {
         "whitelistedAuthors",
         "whitelistSubscriptions",
         "additionalScrollDelay",
+        "commentsTipShown",
       ],
       (result) => {
         console.log("[Auto Youtube Shorts Scroller]", {
@@ -788,6 +902,7 @@ function showPopupAlert(message: string) {
         if (result["scrollOnNoTags"]) scrollOnNoTags = result["scrollOnNoTags"];
         if (result["additionalScrollDelay"])
           additionalScrollDelay = result["additionalScrollDelay"];
+        commentsTipShown = !!result["commentsTipShown"];
 
         shortCutListener();
       }
@@ -871,6 +986,13 @@ function showPopupAlert(message: string) {
       if (newAdditionalScrollDelay !== undefined) {
         additionalScrollDelay = newAdditionalScrollDelay;
       }
+      const filtersChanged = Object.keys(result).some(
+        (key) =>
+          key.startsWith("filter") ||
+          key.startsWith("whitelist") ||
+          key === "scrollOnNoTags"
+      );
+      if (!filtersChanged || !applicationIsOn) return;
       const short = findShortContainer(currentShortId);
       if (short && !(await checkShortValidity(short))) {
         scrollToNextShort(currentShortId);
@@ -920,6 +1042,7 @@ function shortCutListener() {
 
 function isShortsPage() {
   let containsShortElements = false;
+  if (!window.location.href.toLowerCase().includes("short")) return false;
 
   const doesPageHaveAShort = document.querySelector(
     VIDEOS_LIST_SELECTORS.join(",")
